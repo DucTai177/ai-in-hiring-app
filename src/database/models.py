@@ -295,6 +295,7 @@ class AICVAnalysis(Base):
     document_id = Column(BIGINT_PK, ForeignKey("candidate_documents.document_id", ondelete="SET NULL"))
     skills_extracted = Column(JSON_VARIANT, nullable=False, default=list)
     missing_skills = Column(JSON_VARIANT, nullable=False, default=list)
+    interview_questions = Column(JSON_VARIANT, nullable=False, default=list)
     experience_summary = Column(Text)
     projects_summary = Column(Text)
     extracted_text = Column(Text)

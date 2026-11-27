@@ -9,6 +9,7 @@ __pycache__/
 .env.*
 !.env.example
 data/recruitment.db
+data/.session_secret
 data/uploads/*
 !data/uploads/.gitkeep
 *.log

@@ -6,9 +6,13 @@ from sqlalchemy import select
 from src.auth.authentication import (
     AuthenticationError,
     authenticate,
+    create_session_token,
     hash_password,
+    revoke_session_token,
     set_active,
+    set_password,
     verify_password,
+    verify_session_token,
 )
 from src.auth.permissions import (
     PermissionDenied,
@@ -19,6 +23,7 @@ from src.auth.permissions import (
     mask_email,
     mask_name,
     mask_phone,
+    redact_text_pii,
     role_names,
     scoped_job_ids,
     user_permissions,
@@ -114,3 +119,47 @@ def test_pii_masking_and_permissions(demo_session):
     assert mask_email("an.nguyen@example.com") == "a********@example.com"
     assert mask_phone("0901234567") == "*******567"
     assert "***" in mask_name("Nguyễn Văn An")
+    redacted = redact_text_pii("Email: tung.phamthanh@example.com | 0900 000 004 | 2016 - 2020")
+    assert "tung.phamthanh@example.com" not in redacted
+    assert "0900 000 004" not in redacted
+    assert "*******004" in redacted
+    assert "2016 - 2020" in redacted
+
+
+def test_session_token_lifecycle_and_invalidation(demo_session):
+    hr = _user(demo_session, "hr")
+    token = create_session_token(hr)
+    restored = verify_session_token(demo_session, token)
+    assert restored is not None and restored.user_id == hr.user_id
+
+    # Tampered signature or user_id is rejected.
+    parts = token.split(".")
+    bad_sig = ".".join([parts[0], parts[1], parts[2], "0" * 64])
+    bad_uid = ".".join(["99999", parts[1], parts[2], parts[3]])
+    assert verify_session_token(demo_session, bad_sig) is None
+    assert verify_session_token(demo_session, bad_uid) is None
+    assert verify_session_token(demo_session, "invalid-token") is None
+
+    # Expired token is rejected.
+    expired = create_session_token(hr, ttl_seconds=-5)
+    assert verify_session_token(demo_session, expired) is None
+
+    # Logout revocation immediately invalidates the token.
+    revoke_session_token(token)
+    assert verify_session_token(demo_session, token) is None
+
+    # Deactivating or changing password invalidates older tokens.
+    fresh = create_session_token(hr)
+    set_active(demo_session, hr, False)
+    demo_session.commit()
+    assert verify_session_token(demo_session, fresh) is None
+
+    set_active(demo_session, hr, True)
+    old_hash = hr.password_hash
+    set_password(demo_session, hr, "NewPass@123")
+    demo_session.commit()
+    assert verify_session_token(demo_session, fresh) is None
+
+    # Restore original password hash for downstream tests.
+    hr.password_hash = old_hash
+    demo_session.commit()

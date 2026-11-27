@@ -65,6 +65,16 @@ SKILL_ALIASES: dict[str, tuple[str, ...]] = {
     "Vue": ("vue", "vuejs", "vue.js"),
     "Angular": ("angular",),
     "Node.js": ("node.js", "nodejs", "node js"),
+    "NestJS": ("nestjs", "nest.js", "nest js"),
+    "Express": ("express", "expressjs", "express.js"),
+    "RabbitMQ": ("rabbitmq", "rabbit mq"),
+    "BullMQ": ("bullmq", "bull mq"),
+    "Prometheus": ("prometheus",),
+    "Grafana": ("grafana",),
+    "Jest": ("jest",),
+    "Postman": ("postman",),
+    "Microservices": ("microservices", "microservice", "kien truc vi dich vu", "kiến trúc vi dịch vụ"),
+    "CI/CD": ("ci/cd", "cicd", "ci cd", "github actions", "gitlab ci"),
     "HTML": ("html", "html5"),
     "CSS": ("css", "css3"),
     "Tailwind": ("tailwind", "tailwindcss"),
@@ -144,14 +154,44 @@ def canonicalize_skill_list(values: Iterable[str]) -> list[str]:
     return result
 
 
-def _section_lines(text: str, headings: tuple[str, ...], limit: int = 4) -> list[str]:
+def verify_grounded_skills(skills: Iterable[str], cv_text: str) -> list[str]:
+    """Keep only skills with direct textual evidence in ``cv_text``.
+
+    Prevents small local LLMs from echoing job-description requirements that do
+    not actually appear in the candidate's CV.
+    """
+    if not (cv_text or "").strip():
+        return []
+    dict_found = set(extract_skills(cv_text))
+    normalized_cv = normalize_text(cv_text)
+    compact_cv = re.sub(r"[^a-z0-9]+", "", normalized_cv)
+
+    verified: list[str] = []
+    for skill in canonicalize_skill_list(skills):
+        if skill in SKILL_ALIASES:
+            if skill in dict_found and skill not in verified:
+                verified.append(skill)
+            continue
+
+        norm_s = normalize_text(skill)
+        if len(norm_s) < 2:
+            continue
+        compact_s = re.sub(r"[^a-z0-9]+", "", norm_s)
+        pattern = re.compile(rf"(?<![a-z0-9]){re.escape(norm_s)}(?![a-z0-9])", re.IGNORECASE)
+        if pattern.search(normalized_cv) or (len(compact_s) >= 4 and compact_s in compact_cv):
+            if skill not in verified:
+                verified.append(skill)
+    return verified
+
+
+def _section_lines(text: str, headings: tuple[str, ...], limit: int = 5) -> list[str]:
     lines = [line.strip(" •\t-") for line in text.splitlines() if line.strip()]
     heading_keys = tuple(normalize_text(h) for h in headings)
     collected: list[str] = []
     in_section = False
     for line in lines:
         normalized = normalize_text(line)
-        if any(normalized.startswith(key) for key in heading_keys):
+        if any(normalized == key or normalized.startswith(key + " ") or normalized.startswith(key + ":") for key in heading_keys):
             in_section = True
             remainder = normalized
             for key in heading_keys:
@@ -162,9 +202,11 @@ def _section_lines(text: str, headings: tuple[str, ...], limit: int = 4) -> list
                 collected.append(remainder)
             continue
         if in_section:
-            # A new likely heading ends the current section.
-            if len(line) < 40 and (line.endswith(":") or line.isupper()):
-                break
+            # A new heading ends the current section
+            if len(line) < 35 and (line.endswith(":") or (line.isupper() and len(line.split()) <= 4)):
+                norm_next = normalize_text(line)
+                if not any(norm_next.startswith(key) for key in heading_keys):
+                    break
             collected.append(line)
             if len(collected) >= limit:
                 break
@@ -172,13 +214,45 @@ def _section_lines(text: str, headings: tuple[str, ...], limit: int = 4) -> list
 
 
 def summarize_sections(text: str) -> tuple[str, str]:
-    """Very small local heuristic summariser for experience/projects sections."""
-    experience = _section_lines(text, ("experience", "kinh nghiem", "kinh nghiệm", "work experience"))
-    projects = _section_lines(text, ("project", "du an", "dự án", "projects"))
+    """Local heuristic summariser for experience/projects/education sections."""
+    experience = _section_lines(
+        text,
+        ("work experience", "experience", "kinh nghiem", "kinh nghiệm", "qua trinh lam viec", "quá trình làm việc", "employment"),
+        limit=5,
+    )
+    projects = _section_lines(
+        text,
+        ("projects", "project", "du an", "dự án", "key projects", "featured projects", "san pham", "sản phẩm", "side projects"),
+        limit=5,
+    )
+    education = _section_lines(
+        text,
+        ("education", "hoc van", "học vấn", "trinh do", "trình độ", "bang cap", "bằng cấp"),
+        limit=3,
+    )
+
     exp_summary = " • ".join(experience)[:1200] if experience else ""
     project_summary = " • ".join(projects)[:1200] if projects else ""
+
+    # If project section wasn't explicitly found, search for bullet points with project/architecture achievements
+    if not project_summary:
+        bullet_candidates = []
+        for line in text.splitlines():
+            line_clean = line.strip(" •\t-")
+            norm = normalize_text(line_clean)
+            if any(kw in norm for kw in ("architected", "implemented", "developed", "built", "designed", "xay dung", "xây dựng", "phat trien", "phát triển", "trien khai", "triển khai", "microservices", "platform", "system", "he thong")):
+                if len(line_clean) > 25 and line_clean not in bullet_candidates:
+                    bullet_candidates.append(line_clean)
+            if len(bullet_candidates) >= 3:
+                break
+        if bullet_candidates:
+            project_summary = " • ".join(bullet_candidates)[:1200]
+        elif education:
+            project_summary = f"Học vấn: {' · '.join(education)}"[:1200]
+
     if not exp_summary:
         sentences = re.split(r"(?<=[.!?])\s+", " ".join(text.split())[:6000])
         picks = [s for s in sentences if re.search(r"\d+\s*(nam|năm|year)", normalize_text(s))]
         exp_summary = " ".join(picks[:3])[:1200]
+
     return exp_summary, project_summary

@@ -7,6 +7,7 @@ from src.auth.permissions import PermissionDenied, get_scoped_application
 from src.database.models import (
     Application,
     ApplicationNote,
+    ApplicationStageHistory,
     Candidate,
     Stage,
     User,
@@ -14,7 +15,9 @@ from src.database.models import (
 from src.database.queries import (
     add_application_note,
     archive_candidate,
+    create_application,
     create_candidate,
+    list_jobs,
     stage_history,
     update_application,
 )
@@ -132,3 +135,40 @@ def test_create_candidate_rejects_duplicate_email(demo_session):
     # Remove the temporary test candidate so later consistency tests are unaffected.
     demo_session.delete(candidate)
     demo_session.commit()
+
+
+def test_create_application_initializes_stage_history_and_blocks_duplicate(demo_session):
+    hr = _user(demo_session, "hr")
+    job = list_jobs(demo_session, hr, active_only=True)[0]
+    candidate = create_candidate(
+        demo_session,
+        user=hr,
+        full_name="Ứng Viên Gắn Vị Trí",
+        email="attach.job@example.com",
+        phone="0909876543",
+    )
+    try:
+        application = create_application(
+            demo_session,
+            user=hr,
+            candidate=candidate,
+            job=job,
+            source_name="Trực tiếp",
+        )
+        assert application.current_status == "IN_PROGRESS"
+        histories = list(
+            demo_session.scalars(
+                select(ApplicationStageHistory).where(
+                    ApplicationStageHistory.application_id == application.application_id
+                )
+            )
+        )
+        assert len(histories) == 1
+        assert histories[0].result == "PENDING"
+        assert histories[0].exited_at is None
+
+        with pytest.raises(ValueError):
+            create_application(demo_session, user=hr, candidate=candidate, job=job)
+    finally:
+        demo_session.delete(candidate)
+        demo_session.commit()

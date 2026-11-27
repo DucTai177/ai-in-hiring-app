@@ -132,6 +132,7 @@ CREATE TABLE IF NOT EXISTS ai_cv_analysis (
     extracted_text     TEXT,
     skill_match_score  NUMERIC(5,2),
     missing_skills     JSONB NOT NULL DEFAULT '[]'::jsonb,
+    interview_questions JSONB NOT NULL DEFAULT '[]'::jsonb,
     processing_status  VARCHAR(30) NOT NULL,
     review_status      VARCHAR(30) NOT NULL DEFAULT 'PENDING_REVIEW',
     processing_error   TEXT,

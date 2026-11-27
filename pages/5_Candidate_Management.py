@@ -16,8 +16,10 @@ from src.auth.permissions import (
 from src.constants import APPLICATION_STATUS_LABELS, PERM_MANAGE_CANDIDATES, PERM_VIEW_CANDIDATES
 from src.database.queries import (
     archive_candidate,
+    create_application,
     create_candidate,
     list_candidates,
+    list_jobs,
     update_candidate,
 )
 from src.ui.common import format_datetime, page_header, page_setup
@@ -38,6 +40,9 @@ try:
         include_archived = False
         if can_manage:
             include_archived = st.checkbox("Bao gồm ứng viên đã lưu trữ", key="cand_archived")
+
+    available_jobs = list_jobs(db, user, active_only=True) if can_manage else []
+    job_map = {job.job_id: job for job in available_jobs}
 
     if can_manage:
         with st.expander("➕ Thêm ứng viên mới", expanded=False):
@@ -138,6 +143,39 @@ try:
             ]
         )
         st.dataframe(app_table, hide_index=True, width="stretch")
+
+    if can_manage and not candidate.is_archived and available_jobs:
+        unapplied_jobs = [
+            job for job in available_jobs if all(app.job_id != job.job_id for app in candidate.applications)
+        ]
+        if unapplied_jobs:
+            unapplied_map = {job.job_id: job for job in unapplied_jobs}
+            with st.expander("➕ Gắn vị trí ứng tuyển cho ứng viên này", expanded=not bool(applications)):
+                with st.form("attach_job_form", clear_on_submit=True):
+                    chosen_job_id = st.selectbox(
+                        "Chọn vị trí ứng tuyển",
+                        options=[job.job_id for job in unapplied_jobs],
+                        format_func=lambda jid: f"{unapplied_map[jid].job_title} ({unapplied_map[jid].department or '—'})",
+                    )
+                    attach_source = st.text_input("Nguồn ứng tuyển", value="Trực tiếp")
+                    attach_submit = st.form_submit_button("Tạo hồ sơ ứng tuyển", type="primary")
+                if attach_submit:
+                    try:
+                        new_app = create_application(
+                            db,
+                            user=user,
+                            candidate=candidate,
+                            job=unapplied_map[chosen_job_id],
+                            source_name=attach_source,
+                        )
+                    except (PermissionDenied, ValueError) as exc:
+                        st.error(str(exc))
+                    else:
+                        st.success(
+                            f"Đã tạo hồ sơ #{new_app.application_id} cho {candidate.full_name} "
+                            f"vào vị trí {unapplied_map[chosen_job_id].job_title}. Giờ bạn có thể chọn ở trang Phân tích CV."
+                        )
+                        st.rerun()
 
     if can_manage:
         edit_tab, archive_tab = st.tabs(["✏️ Chỉnh sửa", "🗄️ Lưu trữ"])

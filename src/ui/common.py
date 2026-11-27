@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 from datetime import date, datetime, timezone
 
 import streamlit as st
 
 from src import config
 from src.audit.audit_logger import log_denied, log_login, safe_log_action
-from src.auth.authentication import authenticate
+from src.auth.authentication import (
+    authenticate,
+    create_session_token,
+    revoke_session_token,
+    verify_session_token,
+)
 from src.auth.permissions import (
     PermissionDenied,
     has_permission,
@@ -71,15 +77,59 @@ def inject_css() -> None:
     st.markdown(CSS, unsafe_allow_html=True)
 
 
+_TOKEN_PATTERN = re.compile(r"^\d+\.\d+\.[0-9a-f]+\.[0-9a-f]{64}$")
+
+
+def _read_auth_cookie() -> str | None:
+    try:
+        cookies = getattr(st.context, "cookies", None) or {}
+        return cookies.get(config.AUTH_COOKIE_NAME)
+    except Exception:
+        return None
+
+
+def _emit_cookie_script(token: str | None) -> None:
+    if token is not None:
+        if not _TOKEN_PATTERN.match(token):
+            return
+        cookie_js = (
+            f'document.cookie = "{config.AUTH_COOKIE_NAME}={token}; '
+            f'Path=/; Max-Age={config.SESSION_TTL_SECONDS}; SameSite=Lax";'
+        )
+    else:
+        cookie_js = (
+            f'document.cookie = "{config.AUTH_COOKIE_NAME}=; '
+            'Path=/; Max-Age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax";'
+        )
+    st.html(
+        '<style>.stElementContainer:has(.aihiring-cookie-sync){display:none!important;}</style>'
+        f'<span class="aihiring-cookie-sync"></span><script>{cookie_js}</script>',
+        unsafe_allow_javascript=True,
+    )
+
+
 def get_current_user(session) -> User | None:
+    if st.session_state.get("_logged_out"):
+        return None
     user_id = st.session_state.get("user_id")
-    if not user_id:
-        return None
-    user = session.get(User, int(user_id))
-    if user is None or not user.is_active:
-        st.session_state.pop("user_id", None)
-        return None
-    return user
+    if user_id:
+        user = session.get(User, int(user_id))
+        if user is None or not user.is_active:
+            st.session_state.pop("user_id", None)
+            st.session_state.pop("auth_token", None)
+            return None
+        if not st.session_state.get("auth_token"):
+            st.session_state["auth_token"] = create_session_token(user)
+        return user
+
+    cookie_token = _read_auth_cookie()
+    if cookie_token:
+        user = verify_session_token(session, cookie_token)
+        if user is not None:
+            st.session_state["user_id"] = user.user_id
+            st.session_state["auth_token"] = cookie_token
+            return user
+    return None
 
 
 def login(username: str, password: str) -> bool:
@@ -96,7 +146,10 @@ def login(username: str, password: str) -> bool:
         db.commit()
         if user is None:
             return False
+        st.session_state.pop("_logged_out", None)
+        st.session_state.pop("_clear_auth_cookie", None)
         st.session_state["user_id"] = user.user_id
+        st.session_state["auth_token"] = create_session_token(user)
         st.session_state["login_at"] = datetime.now(timezone.utc).isoformat()
         return True
     finally:
@@ -104,6 +157,8 @@ def login(username: str, password: str) -> bool:
 
 
 def logout() -> None:
+    revoke_session_token(st.session_state.get("auth_token"))
+    revoke_session_token(_read_auth_cookie())
     db = new_session()
     try:
         user_id = st.session_state.get("user_id")
@@ -119,6 +174,8 @@ def logout() -> None:
     finally:
         db.close()
     st.session_state.clear()
+    st.session_state["_logged_out"] = True
+    st.session_state["_clear_auth_cookie"] = True
     st.rerun()
 
 
@@ -174,6 +231,9 @@ def page_header(title: str, subtitle: str, icon: str = "📊") -> None:
 
 
 def render_sidebar(user: User) -> None:
+    desired_token = st.session_state.get("auth_token")
+    if desired_token and _read_auth_cookie() != desired_token:
+        _emit_cookie_script(desired_token)
     with st.sidebar:
         st.markdown("### 🧭 AI in Hiring")
         st.markdown(f"**{user.full_name}**")
@@ -190,6 +250,8 @@ def render_sidebar(user: User) -> None:
 
 
 def render_login_page() -> None:
+    if st.session_state.pop("_clear_auth_cookie", False) or _read_auth_cookie():
+        _emit_cookie_script(None)
     inject_css()
     st.markdown(
         """

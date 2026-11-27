@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -32,13 +33,39 @@ MAX_STORED_ROW_ERRORS = int(os.getenv("MAX_STORED_ROW_ERRORS", "500"))
 CV_METHOD_VERSION = "dictionary-regex-v1"
 CV_SUMMARY_METHOD = "heuristic-section-summary-v1"
 
+# Local LLM via Ollama (loopback only by default so candidate PII stays on-device).
+OLLAMA_ENABLED = os.getenv("OLLAMA_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").strip().rstrip("/")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b").strip() or "qwen2.5:3b"
+OLLAMA_TIMEOUT_SECONDS = int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "60"))
+OLLAMA_ALLOW_REMOTE = os.getenv("OLLAMA_ALLOW_REMOTE", "false").lower() in {"1", "true", "yes", "on"}
+
 SEED_DEMO_DATA = os.getenv("SEED_DEMO_DATA", "true").lower() in {"1", "true", "yes", "on"}
+
+AUTH_COOKIE_NAME = "aihiring_session"
+SESSION_TTL_SECONDS = int(os.getenv("SESSION_TTL_SECONDS", str(7 * 24 * 3600)))
 
 
 def ensure_directories() -> None:
     """Create runtime directories (private uploads, sample data, SQLite folder)."""
     for path in (DATA_DIR, UPLOAD_DIR, SAMPLE_DIR):
         path.mkdir(parents=True, exist_ok=True)
+
+
+def get_session_secret() -> bytes:
+    """Return a persistent HMAC key for signing browser session cookies."""
+    env_secret = os.getenv("SESSION_SECRET", "").strip()
+    if env_secret:
+        return env_secret.encode("utf-8")
+    ensure_directories()
+    secret_path = DATA_DIR / ".session_secret"
+    if secret_path.exists():
+        val = secret_path.read_text(encoding="utf-8").strip()
+        if len(val) >= 32:
+            return val.encode("utf-8")
+    val = secrets.token_hex(32)
+    secret_path.write_text(val, encoding="utf-8")
+    return val.encode("utf-8")
 
 
 def is_postgres() -> bool:

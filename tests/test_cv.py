@@ -10,7 +10,12 @@ from src.cv_analysis.pdf_extractor import (
     validate_pdf_upload,
 )
 from src.cv_analysis.resume_matcher import match_skills, score_label
-from src.cv_analysis.skills_extractor import canonicalize_skill_list, extract_skills, summarize_sections
+from src.cv_analysis.skills_extractor import (
+    canonicalize_skill_list,
+    extract_skills,
+    summarize_sections,
+    verify_grounded_skills,
+)
 from src.database.sample_data import write_sample_files
 
 
@@ -83,3 +88,14 @@ def test_summarize_sections():
     experience, projects = summarize_sections(text)
     assert "AI Engineer" in experience
     assert "Chatbot" in projects
+
+
+def test_verify_grounded_skills_filters_unmentioned_jd_skills():
+    cv_text = "Senior Backend Engineer using NodeJS, Nest.js, PostgreSQL and Supabase."
+    verified = verify_grounded_skills(
+        ["Node.js", "NestJS", "PostgreSQL", "FastAPI", "Python", "Supabase"],
+        cv_text,
+    )
+    assert verified == ["Node.js", "NestJS", "PostgreSQL", "Supabase"]
+    assert "FastAPI" not in verified
+    assert "Python" not in verified

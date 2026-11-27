@@ -414,6 +414,76 @@ def create_candidate(
     return candidate
 
 
+def create_application(
+    session: Session,
+    *,
+    user: User,
+    candidate: Candidate,
+    job: Job,
+    source_name: str | None = "Trực tiếp",
+    commit: bool = True,
+) -> Application:
+    """Create a recruiting application linking an existing candidate to a job."""
+    require_permission(user, "manage_candidates")
+    if not can_access_job(session, user, job.job_id):
+        raise PermissionDenied("Vị trí nằm ngoài phạm vi bạn được giao.")
+    if candidate.is_archived:
+        raise ValueError("Ứng viên đã lưu trữ, không thể tạo hồ sơ ứng tuyển mới.")
+    existing = session.scalar(
+        select(Application).where(
+            Application.candidate_id == candidate.candidate_id,
+            Application.job_id == job.job_id,
+        )
+    )
+    if existing is not None:
+        raise ValueError("Ứng viên này đã có hồ sơ ứng tuyển ở vị trí đã chọn.")
+
+    stage = stage_by_name(session, "CV Screening")
+    if stage is None:
+        stages = list_stages(session)
+        stage = stages[0] if stages else None
+
+    now = datetime.now(timezone.utc)
+    clean_source = (source_name or "Trực tiếp").strip()[:100] or "Trực tiếp"
+    application = Application(
+        candidate_id=candidate.candidate_id,
+        job_id=job.job_id,
+        applied_at=now,
+        current_stage_id=stage.stage_id if stage is not None else None,
+        current_status="IN_PROGRESS",
+        source_name=clean_source,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(application)
+    session.flush()
+
+    if stage is not None:
+        session.add(
+            ApplicationStageHistory(
+                application_id=application.application_id,
+                stage_id=stage.stage_id,
+                entered_at=now,
+                exited_at=None,
+                result="PENDING",
+            )
+        )
+        session.flush()
+
+    safe_log_action(
+        session,
+        user_id=user.user_id,
+        action="APPLICATION_CREATE",
+        resource_type="application",
+        resource_id=application.application_id,
+        metadata={"candidate_id": candidate.candidate_id, "job_id": job.job_id},
+    )
+    if commit:
+        session.commit()
+        session.refresh(application)
+    return application
+
+
 def update_candidate(
     session: Session,
     *,

@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import secrets
+import time
+from collections import deque
 from datetime import datetime, timezone
 
 import bcrypt
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from src import config
 from src.database.models import Role, User, UserRole
 from src.constants import ROLE_ADMIN, ROLE_HR, ROLE_HIRING, ROLE_AUDITOR
 
 
 MIN_PASSWORD_LENGTH = 8
 MAX_BCRYPT_BYTES = 72
+_REVOKED_JTIS: deque[str] = deque(maxlen=4096)
 
 
 class AuthenticationError(ValueError):
@@ -59,6 +66,52 @@ def authenticate(session: Session, username: str, password: str) -> User | None:
 
 def get_user(session: Session, user_id: int) -> User | None:
     return session.get(User, user_id)
+
+
+def _sign_token_payload(user_id: int, exp: int, jti: str, password_hash: str) -> str:
+    message = f"{user_id}.{exp}.{jti}.{(password_hash or '')[:20]}".encode("utf-8")
+    return hmac.new(config.get_session_secret(), message, hashlib.sha256).hexdigest()
+
+
+def create_session_token(user: User, ttl_seconds: int | None = None) -> str:
+    """Create an HMAC-SHA256 signed session token bound to user state."""
+    ttl = config.SESSION_TTL_SECONDS if ttl_seconds is None else int(ttl_seconds)
+    exp = int(time.time()) + ttl
+    jti = secrets.token_hex(8)
+    sig = _sign_token_payload(int(user.user_id), exp, jti, user.password_hash)
+    return f"{int(user.user_id)}.{exp}.{jti}.{sig}"
+
+
+def revoke_session_token(token: str | None) -> None:
+    """Invalidate a session token immediately upon logout."""
+    parts = (token or "").strip().split(".")
+    if len(parts) == 4 and parts[2]:
+        _REVOKED_JTIS.append(parts[2])
+
+
+def verify_session_token(session: Session, token: str | None) -> User | None:
+    """Verify signature, expiration, revocation, active flag, and password binding."""
+    if not isinstance(token, str):
+        return None
+    parts = token.strip().split(".")
+    if len(parts) != 4:
+        return None
+    try:
+        user_id = int(parts[0])
+        exp = int(parts[1])
+    except ValueError:
+        return None
+    jti, sig = parts[2], parts[3]
+    if not jti or jti in _REVOKED_JTIS or exp < int(time.time()):
+        return None
+
+    user = session.get(User, user_id)
+    if user is None or not user.is_active:
+        return None
+    expected = _sign_token_payload(user_id, exp, jti, user.password_hash)
+    if not hmac.compare_digest(sig, expected):
+        return None
+    return user
 
 
 def create_user(

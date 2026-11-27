@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 from typing import Iterator
 
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -73,8 +73,28 @@ def session_scope(url: str | None = None) -> Iterator[Session]:
         session.close()
 
 
+def ensure_schema_upgrades(engine: Engine) -> None:
+    """Apply additive column migrations on existing databases created before upgrades."""
+    inspector = inspect(engine)
+    if "ai_cv_analysis" not in inspector.get_table_names():
+        return
+    columns = {col["name"] for col in inspector.get_columns("ai_cv_analysis")}
+    if "interview_questions" not in columns:
+        with engine.begin() as conn:
+            if _is_sqlite(str(engine.url)):
+                conn.execute(
+                    text("ALTER TABLE ai_cv_analysis ADD COLUMN interview_questions JSON NOT NULL DEFAULT '[]'")
+                )
+            else:
+                conn.execute(
+                    text("ALTER TABLE ai_cv_analysis ADD COLUMN IF NOT EXISTS interview_questions JSONB NOT NULL DEFAULT '[]'::jsonb")
+                )
+
+
 def create_all(engine: Engine | None = None) -> None:
-    Base.metadata.create_all(bind=engine or get_engine())
+    target_engine = engine or get_engine()
+    Base.metadata.create_all(bind=target_engine)
+    ensure_schema_upgrades(target_engine)
 
 
 def init_db(seed: bool = True, engine: Engine | None = None) -> None:
@@ -82,6 +102,7 @@ def init_db(seed: bool = True, engine: Engine | None = None) -> None:
     config.ensure_directories()
     target_engine = engine or get_engine()
     Base.metadata.create_all(bind=target_engine)
+    ensure_schema_upgrades(target_engine)
 
     if not seed or not config.SEED_DEMO_DATA:
         return

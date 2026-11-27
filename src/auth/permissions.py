@@ -6,6 +6,7 @@ or changing data. Default deny is applied when a permission is not explicit.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -156,6 +157,10 @@ def mask_phone(phone: str | None) -> str:
     return f"{'*' * (len(digits) - 3)}{digits[-3:]}"
 
 
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_PHONE_RE = re.compile(r"(?<!\d)(?:\+84|0)(?:[\s.\-]?\d){8,10}(?!\d)")
+
+
 def mask_name(name: str | None) -> str:
     if not name:
         return "—"
@@ -163,6 +168,14 @@ def mask_name(name: str | None) -> str:
     if len(parts) == 1:
         return parts[0][:1] + "***"
     return f"{parts[0]} {' '.join(p[:1] + '***' for p in parts[1:])}"
+
+
+def redact_text_pii(text: str | None) -> str:
+    """Mask email addresses and phone numbers inside raw CV text."""
+    if not text:
+        return ""
+    masked = _EMAIL_RE.sub(lambda m: mask_email(m.group(0)), text)
+    return _PHONE_RE.sub(lambda m: mask_phone(m.group(0)), masked)
 
 
 @dataclass(frozen=True)
@@ -207,6 +220,7 @@ __all__ = [
     "mask_email",
     "mask_name",
     "mask_phone",
+    "redact_text_pii",
     "require_permission",
     "require_roles",
     "role_names",

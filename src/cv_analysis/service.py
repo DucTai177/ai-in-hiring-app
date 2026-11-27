@@ -16,6 +16,7 @@ from src.auth.permissions import (
     require_permission,
 )
 from src.constants import REVIEW_DECISIONS
+from src.cv_analysis.ollama_analyzer import analyze_cv_with_ollama
 from src.cv_analysis.pdf_extractor import (
     PDFExtraction,
     UploadValidationError,
@@ -23,8 +24,13 @@ from src.cv_analysis.pdf_extractor import (
     store_pdf,
     validate_pdf_upload,
 )
+from src.cv_analysis.question_generator import generate_interview_questions, serialize_questions
 from src.cv_analysis.resume_matcher import SkillMatchResult, match_skills
-from src.cv_analysis.skills_extractor import extract_skills, summarize_sections
+from src.cv_analysis.skills_extractor import (
+    extract_skills,
+    summarize_sections,
+    verify_grounded_skills,
+)
 from src.database.models import (
     AICVAnalysis,
     AIAnalysisReview,
@@ -51,6 +57,7 @@ def _persist_analysis(
     application: Application,
     document: CandidateDocument,
     extraction: PDFExtraction,
+    use_llm: bool | None = None,
 ) -> AICVAnalysis:
     required = _job_required_skills(session, application.job_id)
     analysis = AICVAnalysis(
@@ -58,6 +65,7 @@ def _persist_analysis(
         document_id=document.document_id,
         skills_extracted=[],
         missing_skills=[],
+        interview_questions=[],
         processing_status="FAILED",
         review_status="PENDING_REVIEW",
         method_version=config.CV_METHOD_VERSION,
@@ -83,19 +91,76 @@ def _persist_analysis(
         session.flush()
         return analysis
 
-    skills = extract_skills(extraction.text)
-    result: SkillMatchResult = match_skills(skills, required)
-    experience_summary, projects_summary = summarize_sections(extraction.text)
+    dict_skills = extract_skills(extraction.text)
+    baseline_match = match_skills(dict_skills, required)
+    heur_exp, heur_proj = summarize_sections(extraction.text)
+    job = application.job
+    job_title = job.job_title if job is not None else ""
+    job_description = job.job_description if job is not None else None
+
+    try_llm = config.OLLAMA_ENABLED if use_llm is None else bool(use_llm)
+    llm_result = (
+        analyze_cv_with_ollama(
+            cv_text=extraction.text,
+            job_title=job_title,
+            job_description=job_description,
+            required_skills=required,
+            matched_skills=baseline_match.matched_skills,
+            missing_skills=baseline_match.missing_skills,
+        )
+        if try_llm
+        else None
+    )
+
+    if llm_result is not None:
+        skills = verify_grounded_skills([*dict_skills, *llm_result.skills_extracted], extraction.text)
+        result: SkillMatchResult = match_skills(skills, required)
+        experience_summary = llm_result.experience_summary or heur_exp
+        projects_summary = llm_result.projects_summary or heur_proj
+        questions = list(llm_result.interview_questions or [])
+        if result.missing_skills and not any(q.get("category") == "MISSING_SKILL" for q in questions):
+            gap_questions = serialize_questions(
+                generate_interview_questions(
+                    job_title=job_title,
+                    matched_skills=[],
+                    missing_skills=result.missing_skills,
+                    limit_missing=2,
+                    limit_matched=0,
+                )
+            )
+            questions = [q for q in gap_questions if q["category"] == "MISSING_SKILL"] + questions
+        if not questions:
+            questions = serialize_questions(
+                generate_interview_questions(
+                    job_title=job_title,
+                    matched_skills=skills,
+                    missing_skills=result.missing_skills,
+                )
+            )
+        method_version = f"ollama:{llm_result.model_used}"[:100]
+    else:
+        skills = dict_skills
+        result = baseline_match
+        experience_summary, projects_summary = heur_exp, heur_proj
+        questions = serialize_questions(
+            generate_interview_questions(
+                job_title=job_title,
+                matched_skills=skills,
+                missing_skills=result.missing_skills,
+            )
+        )
+        method_version = config.CV_METHOD_VERSION
 
     analysis.skills_extracted = skills
     analysis.missing_skills = result.missing_skills
+    analysis.interview_questions = questions
     analysis.skill_match_score = result.score
     analysis.experience_summary = experience_summary or None
     analysis.projects_summary = projects_summary or None
     analysis.extracted_text = extraction.text[:200_000]
     analysis.processing_status = result.status
     analysis.processing_error = None
-    analysis.method_version = config.CV_METHOD_VERSION
+    analysis.method_version = method_version
     session.add(analysis)
     session.flush()
     return analysis
@@ -109,6 +174,7 @@ def upload_and_analyze_cv(
     filename: str,
     data: bytes,
     mime_type: str | None,
+    use_llm: bool | None = None,
     commit: bool = True,
 ) -> AICVAnalysis:
     require_permission(user, "analyze_cv")
@@ -146,7 +212,13 @@ def upload_and_analyze_cv(
         )
 
         extraction = extract_pdf_text(stored.path)
-        analysis = _persist_analysis(session, application=application, document=document, extraction=extraction)
+        analysis = _persist_analysis(
+            session,
+            application=application,
+            document=document,
+            extraction=extraction,
+            use_llm=use_llm,
+        )
 
         safe_log_action(
             session,
@@ -181,6 +253,7 @@ def reanalyze_document(
     user: User,
     application: Application,
     document: CandidateDocument,
+    use_llm: bool | None = None,
     commit: bool = True,
 ) -> AICVAnalysis:
     require_permission(user, "analyze_cv")
@@ -195,7 +268,13 @@ def reanalyze_document(
     if not path.exists():
         raise UploadValidationError("Không tìm thấy tệp CV trong vùng lưu trữ riêng.")
     extraction = extract_pdf_text(path)
-    analysis = _persist_analysis(session, application=application, document=document, extraction=extraction)
+    analysis = _persist_analysis(
+        session,
+        application=application,
+        document=document,
+        extraction=extraction,
+        use_llm=use_llm,
+    )
     safe_log_action(
         session,
         user_id=user.user_id,
@@ -207,6 +286,7 @@ def reanalyze_document(
             "application_id": application.application_id,
             "document_id": document.document_id,
             "processing_status": analysis.processing_status,
+            "method_version": analysis.method_version,
         },
     )
     if commit:

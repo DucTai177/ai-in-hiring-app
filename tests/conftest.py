@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session, sessionmaker
 # Keep generated CV demo files out of the repository working tree during tests.
 _TEST_UPLOAD_ROOT = Path(tempfile.mkdtemp(prefix="aihiring-test-uploads-"))
 os.environ["UPLOAD_DIR"] = str(_TEST_UPLOAD_ROOT)
+# Keep existing deterministic tests isolated from a locally running Ollama daemon.
+os.environ.setdefault("OLLAMA_ENABLED", "false")
 
 from src.database.connection import make_engine
 from src.database.models import Base
