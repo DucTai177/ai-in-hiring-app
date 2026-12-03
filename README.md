@@ -247,7 +247,7 @@ Hệ thống tự động phát hiện Ollama đang chạy tại `http://localho
 | `OLLAMA_ENABLED` | `true` | Bật/tắt gọi Local LLM Ollama |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Địa chỉ Ollama REST API (bắt buộc localhost trừ khi bật remote) |
 | `OLLAMA_MODEL` | `qwen2.5:3b` | Tên mô hình LLM mặc định |
-| `OLLAMA_TIMEOUT_SECONDS` | `60` | Thời gian chờ tối đa mỗi lần phân tích LLM |
+| `OLLAMA_TIMEOUT_SECONDS` | `120` | Thời gian chờ tối đa mỗi lần phân tích LLM |
 | `OLLAMA_ALLOW_REMOTE` | `false` | Chặn gửi dữ liệu CV ra máy chủ ngoài để bảo vệ PII |
 | `SESSION_TTL_SECONDS` | `604800` (7 ngày) | Thời hạn cookie giữ đăng nhập khi bấm `F5` |
 | `SESSION_SECRET` | *(tự sinh `data/.session_secret`)* | Khóa bí mật ký token phiên `HMAC-SHA256` |
